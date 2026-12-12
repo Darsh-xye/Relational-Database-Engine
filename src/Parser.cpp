@@ -169,13 +169,23 @@ Statement Parser::parse() {
         ++pos;
         statement.type = StatementType::DESCRIBE;
         statement.describeTable = parseName();
+    } else if (isKeyword("SET")) {
+        ++pos;
+        expectKeyword("SCAN");
+        expectSymbol("=");
+        statement.type = StatementType::SET_SCAN;
+        if (isKeyword("AUTO"))       statement.scanMode = ScanMode::AUTO;
+        else if (isKeyword("INDEX")) statement.scanMode = ScanMode::INDEX;
+        else if (isKeyword("SEQ"))   statement.scanMode = ScanMode::SEQ;
+        else throw syntaxError("expected AUTO, INDEX or SEQ but found " + describe(peek()));
+        ++pos;
     } else if (isKeyword("EXPLAIN")) {
         ++pos;
         if (!isKeyword("SELECT")) throw syntaxError("EXPLAIN only works with SELECT");
         statement = parseSelect();
         statement.select.explain = true;
     } else {
-        throw syntaxError("expected CREATE, INSERT, SELECT, EXPLAIN, SHOW or DESCRIBE but found " + describe(peek()));
+        throw syntaxError("expected CREATE, INSERT, SELECT, EXPLAIN, SHOW, DESCRIBE or SET but found " + describe(peek()));
     }
 
     matchSymbol(";"); // optional semicolon

@@ -6,7 +6,8 @@
 // HTTP server that exposes the database over the network.
 //
 //   GET  /health                     -> {"status": "ok"}
-//   POST /query   {"sql": "..."}     -> {"columns": [...], "types": [...], "rows": [[...]], "message": "..."}
+//   POST /query   {"sql": "..."}     -> {"columns": [...], "types": [...], "rows": [[...]],
+//                                        "message": "...", "execution_ms": 0.12}
 //
 // Errors return status 400 with {"error": "..."}.
 //

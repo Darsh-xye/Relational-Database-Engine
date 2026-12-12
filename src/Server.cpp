@@ -1,6 +1,7 @@
 #include "../include/Server.h"
 #include <httplib/httplib.h>
 #include <nlohmann/json.hpp>
+#include <chrono>
 #include <iostream>
 
 using json = nlohmann::json;
@@ -49,7 +50,15 @@ void Server::run(const std::string& host, int port) {
 
         try {
             std::lock_guard<std::mutex> lock(dbMutex); // one statement at a time
-            sendJson(res, 200, toJson(db->execute(body["sql"].get<std::string>())));
+
+            // Time only the engine (parse, plan, execute), not HTTP or JSON
+            auto start = std::chrono::steady_clock::now();
+            QueryResult result = db->execute(body["sql"].get<std::string>());
+            std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+
+            json response = toJson(result);
+            response["execution_ms"] = elapsed.count();
+            sendJson(res, 200, response);
         } catch (const std::exception& e) {
             sendJson(res, 400, {{"error", e.what()}});
         }

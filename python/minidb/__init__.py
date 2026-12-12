@@ -199,6 +199,7 @@ class Cursor:
         self.description = None   # one 7-item tuple per result column
         self.rowcount = -1
         self.lastrowid = None
+        self.execution_ms = None  # MiniDB extension: engine time reported by the server
         self._rows = []
         self._position = 0
         self.closed = False
@@ -209,6 +210,7 @@ class Cursor:
 
         result = self.connection._run(_bind_parameters(operation, parameters))
 
+        self.execution_ms = result.get("execution_ms")
         self._rows = [tuple(row) for row in result["rows"]]
         self._position = 0
         if result["columns"]:

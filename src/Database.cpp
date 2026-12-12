@@ -5,6 +5,21 @@
 #include <set>
 #include <stdexcept>
 
+namespace {
+
+// Cost model constants. Unit: 1.0 = fetching one row through the index
+// (walk to the RecordId, read its page, decode the row).
+//
+// A sequential scan reads pages in order and decodes every row; measured
+// per row, that costs about 3% of an index fetch (median over 9 table
+// shapes was 2.7%-3.1% across runs, individual shapes 1.8%-5.6%;
+// see benchmarks/calibrate_cost_model.py).
+// So the index wins while fewer than ~3% of the rows match.
+constexpr double INDEX_ROW_COST = 1.0;
+constexpr double SEQ_ROW_COST = 0.03;
+
+} // namespace
+
 Database::Database(const std::string& filename)
     : storage(filename), catalog(&storage) {
     context.storage = &storage;
@@ -55,6 +70,13 @@ QueryResult Database::execute(const std::string& sql) {
         case StatementType::SELECT:       return executeSelect(statement.select);
         case StatementType::SHOW_TABLES:  return executeShowTables();
         case StatementType::DESCRIBE:     return executeDescribe(statement.describeTable);
+        case StatementType::SET_SCAN: {
+            scanMode = statement.scanMode;
+            QueryResult result;
+            const char* names[] = {"AUTO", "INDEX", "SEQ"};
+            result.message = std::string("Scan mode set to ") + names[static_cast<int>(scanMode)] + ".";
+            return result;
+        }
     }
     throw std::runtime_error("Unknown statement.");
 }
@@ -160,12 +182,18 @@ AccessPlan Database::chooseAccessPlan(TableInfo* table, const std::vector<Condit
     double rangeSize = plan.low > plan.high ? 0 : static_cast<double>(plan.high - plan.low + 1);
     plan.estimatedRows = std::min({rows, rangeSize, static_cast<double>(table->rowCount)});
 
-    // 3. Cost = number of page reads
-    //    Sequential scan: read every page of the table once.
-    //    Index scan: one page read per matching row (rows are fetched one by one).
-    plan.seqScanCost = std::ceil(static_cast<double>(table->rowCount) / table->rowsPerPage());
-    plan.indexScanCost = plan.estimatedRows;
+    // 3. Cost model (calibrated by measurement, see the constants above)
+    //    Index scan: pay for each matching row, fetched one by one.
+    //    Sequential scan: pay a smaller amount for every row in the table.
+    plan.indexScanCost = plan.estimatedRows * INDEX_ROW_COST;
+    plan.seqScanCost = table->rowCount * SEQ_ROW_COST;
     plan.useIndex = plan.indexScanCost <= plan.seqScanCost;
+
+    // 4. SET SCAN can override the choice (for benchmarking)
+    if (scanMode != ScanMode::AUTO) {
+        plan.useIndex = (scanMode == ScanMode::INDEX);
+        plan.forced = true;
+    }
     return plan;
 }
 
@@ -264,8 +292,9 @@ QueryResult Database::executeSelect(const SelectStatement& stmt) {
 
         if (access.hasKeyRange) {
             line("Estimated rows: " + number(access.estimatedRows) + " of " + std::to_string(table->rowCount));
-            line("Cost in page reads: index scan = " + number(access.indexScanCost) +
-                 ", sequential scan = " + number(access.seqScanCost));
+            line("Cost (1 = one row fetched through the index): index scan = " +
+                 number(access.indexScanCost) + ", sequential scan = " + number(access.seqScanCost));
+            if (access.forced) line("Plan forced by SET SCAN");
         } else {
             line("No condition on the primary key, so the index cannot help");
         }

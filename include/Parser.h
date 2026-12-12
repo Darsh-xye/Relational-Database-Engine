@@ -25,7 +25,10 @@ std::vector<Token> tokenize(const std::string& sql);
 
 // ---------- Statements (the parse tree / AST) ----------
 
-enum class StatementType { CREATE_TABLE, INSERT, SELECT, SHOW_TABLES, DESCRIBE };
+enum class StatementType { CREATE_TABLE, INSERT, SELECT, SHOW_TABLES, DESCRIBE, SET_SCAN };
+
+// SET SCAN = AUTO | INDEX | SEQ  (AUTO lets the optimizer choose)
+enum class ScanMode { AUTO, INDEX, SEQ };
 
 struct CreateTableStatement {
     std::string table;
@@ -58,12 +61,14 @@ struct Statement {
     InsertStatement insert;
     SelectStatement select;
     std::string describeTable; // DESCRIBE <table>
+    ScanMode scanMode = ScanMode::AUTO; // SET SCAN = ...
 };
 
 // ---------- Parser ----------
 // A recursive descent parser: one function per grammar rule.
 //
-//   statement    := create | insert | [EXPLAIN] select | SHOW TABLES | DESCRIBE name  [;]
+//   statement    := create | insert | [EXPLAIN] select | SHOW TABLES | DESCRIBE name
+//                   | SET SCAN = (AUTO | INDEX | SEQ)  [;]
 //   create       := CREATE TABLE name ( columnDef {, columnDef} )
 //   columnDef    := name ( INT | VARCHAR ( number ) )
 //   insert       := INSERT INTO name VALUES valueList {, valueList}

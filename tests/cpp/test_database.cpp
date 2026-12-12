@@ -155,6 +155,30 @@ TEST_F(DatabaseTest, OptimizerUsesIndexOnlyForNarrowRanges) {
     EXPECT_EQ(firstPlanLine(db, "SELECT * FROM t WHERE v = 0"), "SeqScan on t"); // no key condition
 }
 
+TEST_F(DatabaseTest, SetScanForcesAPlanWithoutChangingResults) {
+    Database db(path);
+    db.execute("CREATE TABLE t (id INT, v INT)");
+    std::string sql = "INSERT INTO t VALUES ";
+    for (int i = 0; i < 2000; ++i) sql += (i ? ", (" : "(") + std::to_string(i) + ", 0)";
+    db.execute(sql);
+
+    const std::string wide = "SELECT * FROM t WHERE id >= 10";
+    const std::string narrow = "SELECT * FROM t WHERE id BETWEEN 5 AND 7";
+    std::vector<int> wideResult = ids(db.execute(wide));
+    std::vector<int> narrowResult = ids(db.execute(narrow));
+
+    db.execute("SET SCAN = INDEX");
+    EXPECT_EQ(firstPlanLine(db, wide).rfind("IndexScan", 0), 0u);
+    EXPECT_EQ(ids(db.execute(wide)), wideResult);
+
+    db.execute("SET SCAN = SEQ");
+    EXPECT_EQ(firstPlanLine(db, narrow), "SeqScan on t");
+    EXPECT_EQ(ids(db.execute(narrow)), narrowResult);
+
+    db.execute("SET SCAN = AUTO");
+    EXPECT_EQ(firstPlanLine(db, wide), "SeqScan on t");
+}
+
 TEST_F(DatabaseTest, ShowTablesAndDescribe) {
     Database db(path);
     db.execute("CREATE TABLE a (id INT, name VARCHAR(8))");

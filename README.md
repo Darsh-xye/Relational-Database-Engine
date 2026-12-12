@@ -34,6 +34,7 @@ The project implements **page-based storage, persistent binary serialization, a 
 * [Run](#run)
 * [Run with Docker](#run-with-docker)
 * [Testing and CI](#testing-and-ci)
+* [Benchmark](#benchmark)
 * [Example Session](#example-session)
 * [Time Complexity](#time-complexity)
 * [Database Concepts Demonstrated](#database-concepts-demonstrated)
@@ -145,10 +146,10 @@ The index maps each primary key to a **RecordId**, the row's location on disk (`
 
 When a query filters on the primary key, the engine can read the table in two ways:
 
-| Plan | How it works | Cost (page reads) |
+| Plan | How it works | Cost |
 | --- | --- | --- |
-| **IndexScan** | Walk the B+ Tree range, fetch each row by its RecordId | about **1 per matching row** |
-| **SeqScan** + Filter | Read every page once, keep the rows that match | **number of pages** in the table |
+| **IndexScan** | Walk the B+ Tree range, fetch each row by its RecordId (one page read per row) | **1** per matching row |
+| **SeqScan** + Filter | Read every page in order, check every row | **0.03** per row in the table |
 
 An index scan wins for a narrow range, but for a wide range it costs more than reading the table in order. To choose, the optimizer needs to know how many rows will match **before** running the query, which is called **cardinality estimation**.
 
@@ -157,29 +158,32 @@ It uses an **equi-width histogram** on the primary key: the key range is split i
 ```text
 1. Conditions on the key   →  one range [low, high]      (id > 10 AND id <= 50 → [11, 50])
 2. Histogram               →  estimated matching rows    (selectivity × row count)
-3. Cost model              →  index cost = estimated rows,  seq cost = number of pages
+3. Cost model              →  index cost = estimated rows,  seq cost = 0.03 × table rows
 4. Pick the cheaper plan   →  remaining conditions become a Filter on top
 ```
 
 * The histogram is built from the index's sorted leaves at startup, and rebuilt when the table has grown by 20% or more (estimates are scaled up in between).
 * `EXPLAIN SELECT ...` shows the chosen plan, the estimated rows and both costs.
+* `SET SCAN = INDEX | SEQ | AUTO` forces a plan (like PostgreSQL's `enable_seqscan`); it is used to benchmark both plans.
+
+**Calibrated by measurement.** The first cost model counted page reads (index: 1 per matching row, scan: 1 per page), so it switched to a scan once about 0.6% of rows matched. The [benchmark](#benchmark) showed the real crossover is much later: index fetches are cheap because the operating system caches pages, while a scan also decodes and checks all ~170 rows on every page. [`benchmarks/calibrate_cost_model.py`](benchmarks/calibrate_cost_model.py) measures both costs **per row** over 9 table shapes (20k–300k rows, 24–208-byte rows). The ratio was stable at about **0.03** (median 2.7%–3.1% across runs), so the optimizer now switches at about 3% selectivity, and picks the faster plan at **9 of 9** range sizes in the benchmark (up from 7 of 9).
 
 ```text
 db> EXPLAIN SELECT * FROM big WHERE id BETWEEN 5000 AND 5100;
 plan
 IndexScan on big (id >= 5000 AND id <= 5100)
 Estimated rows: 10 of 100000
-Cost in page reads: index scan = 10, sequential scan = 491
+Cost (1 = one row fetched through the index): index scan = 10, sequential scan = 3000
 
 db> EXPLAIN SELECT * FROM big WHERE id > 100000;
 plan
 SeqScan on big
 Filter: id > 100000
 Estimated rows: 90100 of 100000
-Cost in page reads: index scan = 90100, sequential scan = 491
+Cost (1 = one row fetched through the index): index scan = 90100, sequential scan = 3000
 ```
 
-**Limitations:** estimates are least accurate for very narrow ranges, because of the even-spread assumption inside a bucket. The cost model counts page reads only, since there is no buffer pool yet.
+**Limitations:** estimates are least accurate for very narrow ranges, because of the even-spread assumption inside a bucket. The cost constant was measured on one machine; like PostgreSQL's cost settings, it may need re-measuring elsewhere.
 
 ---
 
@@ -238,15 +242,15 @@ With `--server`, the engine runs as a network service instead of a REPL, so any 
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | `GET /health` | | `{"status": "ok"}` |
-| `POST /query` | `{"sql": "SELECT ..."}` | `{"columns": [...], "types": [...], "rows": [[...]], "message": "..."}` |
+| `POST /query` | `{"sql": "SELECT ..."}` | `{"columns": [...], "types": [...], "rows": [[...]], "message": "...", "execution_ms": 0.05}` |
 
-Errors (bad SQL, unknown table, invalid JSON) return HTTP `400` with `{"error": "..."}`.
+Errors (bad SQL, unknown table, invalid JSON) return HTTP `400` with `{"error": "..."}`. `execution_ms` is the engine's own time (parse, plan, execute), without HTTP and JSON; the Python driver exposes it as `cursor.execution_ms`.
 
 ```bash
 ./db_engine --server --port 5433 mydata.db
 
 curl -X POST localhost:5433/query -d '{"sql": "SELECT * FROM users WHERE id = 1"}'
-# {"columns":["id","name"],"message":"(1 row)","rows":[[1,"alice"]],"types":["INT","VARCHAR"]}
+# {"columns":["id","name"],"execution_ms":0.011,"message":"(1 row)","rows":[[1,"alice"]],"types":["INT","VARCHAR"]}
 ```
 
 * **Concurrency:** requests are accepted on a thread pool, and a mutex lets one statement run at a time, so concurrent clients never corrupt data.
@@ -576,7 +580,12 @@ Database-Engine/
 │   └── ci.yml          (GitHub Actions)
 │
 ├── notebooks/
-│   └── quickstart.ipynb
+│   ├── quickstart.ipynb
+│   ├── benchmark.ipynb
+│   └── figures/        (benchmark charts)
+│
+├── benchmarks/
+│   └── calibrate_cost_model.py
 │
 ├── docker/
 │   └── jupyter.Dockerfile
@@ -653,7 +662,7 @@ docker compose up --build
 | `minidb` | `localhost:5433` | MiniDB HTTP server |
 | `jupyter` | http://localhost:8888 (token: `minidb`) | JupyterLab with pandas, SQLAlchemy and the `minidb` driver |
 
-Open `quickstart.ipynb` in Jupyter: it loads sample data, queries it with `pd.read_sql`, plots it, and shows the optimizer's plans.
+Open `quickstart.ipynb` in Jupyter: it loads sample data, queries it with `pd.read_sql`, plots it, and shows the optimizer's plans. `benchmark.ipynb` reproduces the [benchmark](#benchmark) (about a minute).
 
 How it is set up:
 
@@ -702,6 +711,52 @@ docker pull ghcr.io/darsh-xye/minidb:latest
 
 ---
 
+## Benchmark
+
+[`notebooks/benchmark.ipynb`](notebooks/benchmark.ipynb) measures MiniDB on 100,000 rows (unique random keys, inserted in random order) and compares it with SQLite. Run it in the Docker Compose Jupyter, or locally against `./db_engine --server`.
+
+### Index scan vs. sequential scan
+
+Both plans forced with `SET SCAN`, timed inside the engine (`execution_ms`):
+
+![Index scan vs sequential scan](notebooks/figures/index_vs_seqscan.png)
+
+| Matching rows | Index scan | Sequential scan | Optimizer's choice |
+| --- | --- | --- | --- |
+| 10 (0.01%) | 0.05 ms | 5.8 ms | IndexScan ✅ |
+| 1,000 (1%) | 1.0 ms | 3.9 ms | IndexScan ✅ |
+| 3,000 (3%) | 3.2 ms | 4.5 ms | IndexScan ✅ |
+| 10,000 (10%) | 14.8 ms | 7.5 ms | SeqScan ✅ |
+| 100,000 (100%) | 102 ms | 12.5 ms | SeqScan ✅ |
+
+The optimizer picks the faster plan at all 9 range sizes measured. Choosing matters: for 10 matching rows the index is about **120× faster** than a scan, and for the whole table the scan is about **8× faster** than the index.
+
+### Cardinality estimation
+
+![Histogram estimates vs actual row counts](notebooks/figures/estimation_accuracy.png)
+
+| Actual matching rows | Median error of the histogram estimate |
+| --- | --- |
+| 0–10 | 43.9% |
+| 11–100 | 10.5% |
+| 101–1,000 | 3.3% |
+| 1,001–10,000 | 0.4% |
+| 10,001+ | 0.1% |
+
+Large errors only happen where they barely matter: for a handful of rows, the index is the right plan either way.
+
+### Compared with SQLite
+
+Measured as a Python program sees it (run the query and fetch all rows):
+
+![MiniDB vs SQLite](notebooks/figures/minidb_vs_sqlite.png)
+
+SQLite is **2–68× faster (median 4×)**. That is expected: SQLite runs inside the Python process, has a page cache and stores rows in key order, while every MiniDB query is an HTTP request with a JSON response. Inside the engine, a MiniDB primary-key lookup takes about **0.01 ms**. Bulk loading 100,000 rows takes about 0.5 s in MiniDB's engine (two flushed page writes per row) vs. 0.16 s in SQLite.
+
+> Numbers are from one run on a Linux cloud VM; absolute times vary by machine, the shapes of the curves do not.
+
+---
+
 ## Example Session
 
 ```text
@@ -730,10 +785,10 @@ id | name
 (1 row)
 db> EXPLAIN SELECT * FROM users WHERE id >= 2 AND name = 'bob';
 plan
-IndexScan on users (id >= 2)
-Filter: name = 'bob'
+SeqScan on users
+Filter: id >= 2 AND name = 'bob'
 Estimated rows: 1.0 of 2
-Cost in page reads: index scan = 1.0, sequential scan = 1.0
+Cost (1 = one row fetched through the index): index scan = 1.0, sequential scan = 0.1
 ```
 
 ---
@@ -775,6 +830,8 @@ The project provides hands-on implementations of several fundamental database co
 * Cost-based query optimization
 * Cardinality estimation with equi-width histograms
 * EXPLAIN query plans
+* Cost model calibrated from measurements
+* Performance benchmarking and data visualization (pandas, matplotlib)
 * Dynamic B+ Tree node splitting
 * Modular query execution
 * REPL-based database interaction

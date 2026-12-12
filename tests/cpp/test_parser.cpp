@@ -64,6 +64,13 @@ TEST(Parser, ExplainShowAndDescribe) {
     EXPECT_EQ(d.describeTable, "t");
 }
 
+TEST(Parser, SetScan) {
+    Statement s = Parser("SET SCAN = index;").parse();
+    EXPECT_EQ(s.type, StatementType::SET_SCAN);
+    EXPECT_EQ(s.scanMode, ScanMode::INDEX);
+    EXPECT_THROW(Parser("SET SCAN = FAST").parse(), std::runtime_error);
+}
+
 TEST(Parser, SyntaxErrors) {
     for (const char* sql : {"SELEC * FROM t", "SELECT * t", "SELECT * FROM t WHERE id", "SELECT * FROM t extra",
                             "CREATE TABLE t (id FLOAT)", "CREATE TABLE t (name VARCHAR(0))",

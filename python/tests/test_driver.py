@@ -110,6 +110,12 @@ def test_fetch_after_insert_is_an_error(conn):
         cur.fetchall()
 
 
+def test_server_reports_execution_time(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM users WHERE id = 1")
+    assert cur.execution_ms >= 0
+
+
 def test_closed_connection_and_cursor(server):
     connection = minidb.connect(**server)
     cur = connection.cursor()

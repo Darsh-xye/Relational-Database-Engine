@@ -12,9 +12,10 @@ struct AccessPlan {
     long long low = 0;          // primary key range [low, high]
     long long high = 0;
     double estimatedRows = 0;   // from the histogram
-    double seqScanCost = 0;     // page reads for a sequential scan
-    double indexScanCost = 0;   // page reads for an index scan
+    double seqScanCost = 0;     // estimated cost of a sequential scan
+    double indexScanCost = 0;   // estimated cost of an index scan
     bool useIndex = false;
+    bool forced = false;        // chosen by SET SCAN, not by cost
 };
 
 // The result of one SQL statement
@@ -33,6 +34,10 @@ private:
     StorageManager storage;
     Catalog catalog;
     ExecutionContext context;
+
+    // SET SCAN override, used to benchmark both plans (like PostgreSQL's
+    // enable_seqscan). Applies to every later SELECT until changed.
+    ScanMode scanMode = ScanMode::AUTO;
 
     // The B+ Trees live in memory only, so they are rebuilt at startup
     // with one sequential scan per table.
