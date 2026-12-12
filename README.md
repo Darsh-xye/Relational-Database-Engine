@@ -19,6 +19,7 @@ The project implements **page-based storage, persistent binary serialization, a 
   * [System Catalog and Persistence](#system-catalog-and-persistence)
   * [Interactive REPL](#interactive-repl)
   * [HTTP Server](#http-server)
+  * [Python Driver, SQLAlchemy and pandas](#python-driver-sqlalchemy-and-pandas)
 * [Storage Layout](#storage-layout)
 * [Row Serialization](#row-serialization)
 * [Volcano Iterator Model](#volcano-iterator-model)
@@ -42,7 +43,12 @@ The project implements **page-based storage, persistent binary serialization, a 
 The database engine is organized into separate storage, execution, and indexing components.
 
 ```text
-          REPL (terminal)              HTTP Server (POST /query, JSON)
+                                     pandas / SQLAlchemy
+                                               │  minidb:// dialect
+                                               ▼
+                                     Python driver (DB-API 2.0)
+                                               │  HTTP + JSON
+          REPL (terminal)              HTTP Server (POST /query)
                 │                                │
                 └───────────────┬────────────────┘
                                 │  SQL text
@@ -178,12 +184,13 @@ Cost in page reads: index scan = 90100, sequential scan = 491
 Queries are written in a subset of SQL. A **tokenizer** splits the text into tokens, and a hand-written **recursive descent parser** turns them into a `Statement` (the parse tree), with one function per grammar rule:
 
 ```text
-statement  := create | insert | select  [;]
+statement  := create | insert | select | SHOW TABLES | DESCRIBE name  [;]
 create     := CREATE TABLE name ( columnDef {, columnDef} )
 columnDef  := name ( INT | VARCHAR ( number ) )
 insert     := INSERT INTO name VALUES ( value {, value} ) {, ( ... )}
-select     := [EXPLAIN] SELECT ( * | name {, name} ) FROM name [WHERE condition {AND condition}]
-condition  := name op value | name BETWEEN value AND value
+select     := [EXPLAIN] SELECT ( * | column {, column} ) FROM name [WHERE condition {AND condition}]
+condition  := column op value | column BETWEEN value AND value
+column     := name | table.name
 op         := = | < | <= | > | >=
 value      := number | 'string'
 ```
@@ -214,6 +221,7 @@ Supported operations include:
 * Sequential table scans
 * Column projection (`SELECT name FROM ...`)
 * Predicate filtering with `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` and `AND`
+* `SHOW TABLES` and `DESCRIBE <table>`
 * Indexed primary-key lookups and range scans
 * `EXPLAIN` to show the optimizer's chosen plan
 
@@ -226,7 +234,7 @@ With `--server`, the engine runs as a network service instead of a REPL, so any 
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | `GET /health` | | `{"status": "ok"}` |
-| `POST /query` | `{"sql": "SELECT ..."}` | `{"columns": [...], "rows": [[...]], "message": "..."}` |
+| `POST /query` | `{"sql": "SELECT ..."}` | `{"columns": [...], "types": [...], "rows": [[...]], "message": "..."}` |
 
 Errors (bad SQL, unknown table, invalid JSON) return HTTP `400` with `{"error": "..."}`.
 
@@ -234,13 +242,56 @@ Errors (bad SQL, unknown table, invalid JSON) return HTTP `400` with `{"error": 
 ./db_engine --server --port 5433 mydata.db
 
 curl -X POST localhost:5433/query -d '{"sql": "SELECT * FROM users WHERE id = 1"}'
-# {"columns":["id","name"],"message":"(1 row)","rows":[[1,"alice"]]}
+# {"columns":["id","name"],"message":"(1 row)","rows":[[1,"alice"]],"types":["INT","VARCHAR"]}
 ```
 
 * **Concurrency:** requests are accepted on a thread pool, and a mutex lets one statement run at a time, so concurrent clients never corrupt data.
 * **Safe file access:** the database file is locked while open, so a second process (another server or a REPL) cannot write to it at the same time.
 * **Graceful shutdown:** `Ctrl+C` or `SIGTERM` (sent by `docker stop`) stops the server cleanly.
 * Built with [cpp-httplib](https://github.com/yhirose/cpp-httplib) and [nlohmann/json](https://github.com/nlohmann/json) (single-header libraries in `third_party/`).
+
+---
+
+### Python Driver, SQLAlchemy and pandas
+
+The `python/` folder is an installable package, `minidb`, with:
+
+* a **DB-API 2.0 (PEP 249) driver**, the standard interface Python database libraries follow (`connect`, `cursor`, `execute`, `fetchall`, standard exception classes). It uses only the standard library.
+* a **SQLAlchemy dialect**, registered as `minidb://`, so SQLAlchemy and pandas can use MiniDB like any other database.
+
+```bash
+pip install -e "python[pandas]"
+```
+
+```python
+import minidb
+
+conn = minidb.connect(host="localhost", port=5433)
+cur = conn.cursor()
+cur.executemany("INSERT INTO users VALUES (?, ?)", [(3, "carol"), (4, "dave")])
+cur.execute("SELECT * FROM users WHERE id BETWEEN ? AND ?", (1, 10))
+print(cur.fetchall())
+```
+
+```python
+import pandas as pd
+from sqlalchemy import create_engine, text
+
+engine = create_engine("minidb://localhost:5433")
+
+df = pd.read_sql("SELECT * FROM users WHERE id > 10", engine)
+df = pd.read_sql(text("SELECT * FROM users WHERE name = :name"), engine, params={"name": "bob"})
+df = pd.read_sql_table("users", engine)
+```
+
+| Feature | How it works |
+| --- | --- |
+| Parameters (`?`) | Replaced with escaped SQL literals by the driver |
+| Errors | Mapped to PEP 249 classes: `IntegrityError` (duplicate key), `DataError` (bad value), `ProgrammingError` (bad SQL), `OperationalError` (server unreachable) |
+| Table reflection (`inspect(engine)`, `read_sql_table`) | Built on `SHOW TABLES` and `DESCRIBE <table>` |
+| SQLAlchemy `select()` | Supported for single-table queries (`users.id` style names are accepted) |
+
+**Limitations:** MiniDB has no transactions (every statement is saved immediately), so `commit()` and `rollback()` do nothing. It has no NULLs, so parameters must be `int` or `str`. Tables are created with SQL (`CREATE TABLE`), not with `metadata.create_all()` or `DataFrame.to_sql()`.
 
 ---
 
@@ -514,6 +565,11 @@ Database-Engine/
 │
 ├── third_party/        (cpp-httplib, nlohmann/json)
 │
+├── python/             (pip package "minidb")
+│   ├── minidb/__init__.py            DB-API 2.0 driver
+│   ├── minidb/sqlalchemy_dialect.py  SQLAlchemy dialect
+│   └── pyproject.toml
+│
 ├── main.cpp
 └── CMakeLists.txt
 ```
@@ -645,6 +701,9 @@ The project provides hands-on implementations of several fundamental database co
 * Thread-safe request handling with a mutex
 * Exclusive file locking
 * Graceful shutdown on SIGTERM
+* DB-API 2.0 (PEP 249) driver
+* SQLAlchemy dialect and schema reflection
+* pandas integration (`read_sql`, `read_sql_table`)
 
 ---
 

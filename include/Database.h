@@ -20,6 +20,7 @@ struct AccessPlan {
 // The result of one SQL statement
 struct QueryResult {
     std::vector<std::string> columns;          // empty for CREATE / INSERT
+    std::vector<DataType> columnTypes;         // one per column
     std::vector<std::vector<DBValue>> rows;
     std::string message;                       // e.g. "Inserted 2 rows."
 };
@@ -43,6 +44,8 @@ private:
     QueryResult executeCreateTable(const CreateTableStatement& stmt);
     QueryResult executeInsert(const InsertStatement& stmt);
     QueryResult executeSelect(const SelectStatement& stmt);
+    QueryResult executeShowTables();
+    QueryResult executeDescribe(const std::string& tableName);
 
     // Cost-based optimizer: picks IndexScan or SeqScan for a SELECT
     AccessPlan chooseAccessPlan(TableInfo* table, const std::vector<Condition>& where);

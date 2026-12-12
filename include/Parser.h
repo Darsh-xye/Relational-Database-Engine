@@ -12,7 +12,7 @@ enum class TokenType {
     IDENTIFIER, // keywords and names: SELECT, users, id
     NUMBER,     // 42, -7
     STRING,     // 'alice'
-    SYMBOL,     // ( ) , * ; = < <= > >=
+    SYMBOL,     // ( ) , * ; . = < <= > >=
     END         // end of input
 };
 
@@ -25,7 +25,7 @@ std::vector<Token> tokenize(const std::string& sql);
 
 // ---------- Statements (the parse tree / AST) ----------
 
-enum class StatementType { CREATE_TABLE, INSERT, SELECT };
+enum class StatementType { CREATE_TABLE, INSERT, SELECT, SHOW_TABLES, DESCRIBE };
 
 struct CreateTableStatement {
     std::string table;
@@ -57,18 +57,20 @@ struct Statement {
     CreateTableStatement createTable;
     InsertStatement insert;
     SelectStatement select;
+    std::string describeTable; // DESCRIBE <table>
 };
 
 // ---------- Parser ----------
 // A recursive descent parser: one function per grammar rule.
 //
-//   statement    := create | insert | [EXPLAIN] select  [;]
+//   statement    := create | insert | [EXPLAIN] select | SHOW TABLES | DESCRIBE name  [;]
 //   create       := CREATE TABLE name ( columnDef {, columnDef} )
 //   columnDef    := name ( INT | VARCHAR ( number ) )
 //   insert       := INSERT INTO name VALUES valueList {, valueList}
 //   valueList    := ( value {, value} )
-//   select       := SELECT ( * | name {, name} ) FROM name [WHERE condition {AND condition}]
-//   condition    := name op value | name BETWEEN value AND value
+//   select       := SELECT ( * | column {, column} ) FROM name [WHERE condition {AND condition}]
+//   condition    := column op value | column BETWEEN value AND value
+//   column       := name | table.name
 //   op           := = | < | <= | > | >=
 //   value        := number | string
 //
@@ -85,8 +87,9 @@ private:
     void expectKeyword(const std::string& keyword);
     void expectSymbol(const std::string& symbol);
     std::string parseName();
+    std::string parseColumn(std::vector<std::string>& tablePrefixes);
     DBValue parseValue();
-    void parseCondition(std::vector<Condition>& where);
+    void parseCondition(std::vector<Condition>& where, std::vector<std::string>& tablePrefixes);
 
     Statement parseCreateTable();
     Statement parseInsert();

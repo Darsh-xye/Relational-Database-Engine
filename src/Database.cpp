@@ -53,6 +53,8 @@ QueryResult Database::execute(const std::string& sql) {
         case StatementType::CREATE_TABLE: return executeCreateTable(statement.createTable);
         case StatementType::INSERT:       return executeInsert(statement.insert);
         case StatementType::SELECT:       return executeSelect(statement.select);
+        case StatementType::SHOW_TABLES:  return executeShowTables();
+        case StatementType::DESCRIBE:     return executeDescribe(statement.describeTable);
     }
     throw std::runtime_error("Unknown statement.");
 }
@@ -234,6 +236,7 @@ QueryResult Database::executeSelect(const SelectStatement& stmt) {
             return text.substr(0, text.find('.') + 2);
         };
         result.columns = {"plan"};
+        result.columnTypes = {DataType::VARCHAR};
 
         const std::string& key = columns[0].name;
         if (access.useIndex) {
@@ -270,7 +273,10 @@ QueryResult Database::executeSelect(const SelectStatement& stmt) {
         return result;
     }
 
-    for (int idx : outputColumns) result.columns.push_back(columns[idx].name);
+    for (int idx : outputColumns) {
+        result.columns.push_back(columns[idx].name);
+        result.columnTypes.push_back(columns[idx].type);
+    }
 
     plan->init();
     Row row;
@@ -282,5 +288,37 @@ QueryResult Database::executeSelect(const SelectStatement& stmt) {
 
     size_t count = result.rows.size();
     result.message = "(" + std::to_string(count) + (count == 1 ? " row)" : " rows)");
+    return result;
+}
+
+QueryResult Database::executeShowTables() {
+    QueryResult result;
+    result.columns = {"table_name"};
+    result.columnTypes = {DataType::VARCHAR};
+    for (const auto& table : catalog.getTables()) {
+        result.rows.push_back({DBValue(table->name)});
+    }
+    size_t count = result.rows.size();
+    result.message = "(" + std::to_string(count) + (count == 1 ? " table)" : " tables)");
+    return result;
+}
+
+QueryResult Database::executeDescribe(const std::string& tableName) {
+    TableInfo* table = catalog.getTable(tableName);
+    if (!table) throw std::runtime_error("Table '" + tableName + "' does not exist.");
+
+    QueryResult result;
+    result.columns = {"column_name", "type", "primary_key"};
+    result.columnTypes = {DataType::VARCHAR, DataType::VARCHAR, DataType::VARCHAR};
+
+    const auto& columns = table->schema.getColumns();
+    for (size_t i = 0; i < columns.size(); ++i) {
+        std::string type = columns[i].type == DataType::INT
+                               ? "INT"
+                               : "VARCHAR(" + std::to_string(columns[i].size) + ")";
+        bool isKey = (i == 0 && table->index != nullptr);
+        result.rows.push_back({DBValue(columns[i].name), DBValue(type), DBValue(isKey ? "YES" : "NO")});
+    }
+    result.message = "(" + std::to_string(columns.size()) + " columns)";
     return result;
 }

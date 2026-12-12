@@ -69,7 +69,7 @@ std::vector<Token> tokenize(const std::string& sql) {
         } else if ((c == '<' || c == '>') && i + 1 < sql.size() && sql[i + 1] == '=') {
             tokens.push_back({TokenType::SYMBOL, sql.substr(i, 2)}); // <= or >=
             i += 2;
-        } else if (std::string("(),*;=<>").find(c) != std::string::npos) {
+        } else if (std::string("(),*;.=<>").find(c) != std::string::npos) {
             tokens.push_back({TokenType::SYMBOL, std::string(1, c)});
             ++i;
         } else {
@@ -125,6 +125,17 @@ std::string Parser::parseName() {
     return name;
 }
 
+// column := name | table.name
+// The table prefix is remembered so parseSelect can check it after FROM.
+std::string Parser::parseColumn(std::vector<std::string>& tablePrefixes) {
+    std::string name = parseName();
+    if (matchSymbol(".")) {
+        tablePrefixes.push_back(name);
+        name = parseName();
+    }
+    return name;
+}
+
 DBValue Parser::parseValue() {
     const Token& token = peek();
     if (token.type == TokenType::NUMBER) {
@@ -150,13 +161,21 @@ Statement Parser::parse() {
         statement = parseInsert();
     } else if (isKeyword("SELECT")) {
         statement = parseSelect();
+    } else if (isKeyword("SHOW")) {
+        ++pos;
+        expectKeyword("TABLES");
+        statement.type = StatementType::SHOW_TABLES;
+    } else if (isKeyword("DESCRIBE")) {
+        ++pos;
+        statement.type = StatementType::DESCRIBE;
+        statement.describeTable = parseName();
     } else if (isKeyword("EXPLAIN")) {
         ++pos;
         if (!isKeyword("SELECT")) throw syntaxError("EXPLAIN only works with SELECT");
         statement = parseSelect();
         statement.select.explain = true;
     } else {
-        throw syntaxError("expected CREATE, INSERT, SELECT or EXPLAIN but found " + describe(peek()));
+        throw syntaxError("expected CREATE, INSERT, SELECT, EXPLAIN, SHOW or DESCRIBE but found " + describe(peek()));
     }
 
     matchSymbol(";"); // optional semicolon
@@ -240,12 +259,14 @@ Statement Parser::parseSelect() {
     statement.type = StatementType::SELECT;
     SelectStatement& select = statement.select;
 
+    std::vector<std::string> tablePrefixes; // from columns written as table.name
+
     expectKeyword("SELECT");
     if (isSymbol("*")) {
         ++pos; // leave select.columns empty
     } else {
         do {
-            select.columns.push_back(parseName());
+            select.columns.push_back(parseColumn(tablePrefixes));
         } while (matchSymbol(","));
     }
 
@@ -254,10 +275,17 @@ Statement Parser::parseSelect() {
 
     if (isKeyword("WHERE")) {
         ++pos;
-        parseCondition(select.where);
+        parseCondition(select.where, tablePrefixes);
         while (isKeyword("AND")) {
             ++pos;
-            parseCondition(select.where);
+            parseCondition(select.where, tablePrefixes);
+        }
+    }
+
+    // There is only one table, so every prefix must name it
+    for (const auto& prefix : tablePrefixes) {
+        if (prefix != select.table) {
+            throw syntaxError("unknown table '" + prefix + "' in column reference");
         }
     }
 
@@ -266,8 +294,8 @@ Statement Parser::parseSelect() {
 
 // condition := name op value | name BETWEEN value AND value
 // BETWEEN a AND b is stored as two conditions: >= a and <= b
-void Parser::parseCondition(std::vector<Condition>& where) {
-    std::string column = parseName();
+void Parser::parseCondition(std::vector<Condition>& where, std::vector<std::string>& tablePrefixes) {
+    std::string column = parseColumn(tablePrefixes);
 
     if (isKeyword("BETWEEN")) {
         ++pos;

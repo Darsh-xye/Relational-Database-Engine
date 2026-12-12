@@ -11,7 +11,9 @@ void REPL::start() {
     std::cout << "  CREATE TABLE users (id INT, name VARCHAR(32));" << std::endl;
     std::cout << "  INSERT INTO users VALUES (1, 'alice'), (2, 'bob');" << std::endl;
     std::cout << "  SELECT * FROM users;" << std::endl;
-    std::cout << "  SELECT name FROM users WHERE id = 1;" << std::endl;
+    std::cout << "  SELECT name FROM users WHERE id BETWEEN 1 AND 10;" << std::endl;
+    std::cout << "  EXPLAIN SELECT * FROM users WHERE id > 5;" << std::endl;
+    std::cout << "  SHOW TABLES;   DESCRIBE users;" << std::endl;
     std::cout << "  EXIT" << std::endl;
 
     std::string line;

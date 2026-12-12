@@ -19,7 +19,11 @@ json toJson(const QueryResult& result) {
         }
         rows.push_back(jsonRow);
     }
-    return {{"columns", result.columns}, {"rows", rows}, {"message", result.message}};
+    json types = json::array();
+    for (DataType type : result.columnTypes) {
+        types.push_back(type == DataType::INT ? "INT" : "VARCHAR");
+    }
+    return {{"columns", result.columns}, {"types", types}, {"rows", rows}, {"message", result.message}};
 }
 
 void sendJson(httplib::Response& res, int status, const json& body) {
