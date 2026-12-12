@@ -12,6 +12,9 @@ set(SOURCES
     src/ExecutionEngine.cpp
     src/Expression.cpp
     src/REPL.cpp
+    src/Catalog.cpp
+    src/Parser.cpp
+    src/Database.cpp
     main.cpp
 )
 

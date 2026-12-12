@@ -15,6 +15,7 @@ private:
     std::vector<Column> columns;
 
 public:
+    Schema() = default;
     Schema(const std::vector<Column>& cols) : columns(cols) {}
 
     const std::vector<Column>& getColumns() const {
@@ -27,5 +28,13 @@ public:
             totalSize += col.size;
         }
         return totalSize;
+    }
+
+    // Returns the position of a column, or -1 if it does not exist
+    int getColumnIndex(const std::string& name) const {
+        for (size_t i = 0; i < columns.size(); ++i) {
+            if (columns[i].name == name) return static_cast<int>(i);
+        }
+        return -1;
     }
 };

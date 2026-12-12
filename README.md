@@ -14,6 +14,8 @@ The project implements **page-based storage, persistent binary serialization, a 
   * [Storage Layer](#storage-layer)
   * [Query Execution Engine](#query-execution-engine)
   * [B+ Tree Index](#b-tree-index)
+  * [SQL Parser](#sql-parser)
+  * [System Catalog and Persistence](#system-catalog-and-persistence)
   * [Interactive REPL](#interactive-repl)
 * [Storage Layout](#storage-layout)
 * [Row Serialization](#row-serialization)
@@ -39,9 +41,12 @@ The database engine is organized into separate storage, execution, and indexing 
 
 ```text
                               REPL
-                                │
+                                │  SQL text
                                 ▼
-                   Query Execution Engine
+                     Tokenizer → SQL Parser
+                                │  Statement (AST)
+                                ▼
+                   Query Execution Engine  ◄──── System Catalog (page 0)
                                 │
         ┌───────────────────────┴────────────────────────┐
         ▼                                                ▼
@@ -118,16 +123,46 @@ The B+ Tree is integrated with the query execution engine through `IndexScanExec
 
 ---
 
+### SQL Parser
+
+Queries are written in a subset of SQL. A **tokenizer** splits the text into tokens, and a hand-written **recursive descent parser** turns them into a `Statement` (the parse tree), with one function per grammar rule:
+
+```text
+statement  := create | insert | select  [;]
+create     := CREATE TABLE name ( columnDef {, columnDef} )
+columnDef  := name ( INT | VARCHAR ( number ) )
+insert     := INSERT INTO name VALUES ( value {, value} ) {, ( ... )}
+select     := SELECT ( * | name {, name} ) FROM name [WHERE name = value]
+value      := number | 'string'
+```
+
+Keywords are case-insensitive. Errors are reported clearly, for example `Syntax error: expected FROM but found 'users'`.
+
+---
+
+### System Catalog and Persistence
+
+Page 0 of the database file is the **system catalog**. It stores every table's name, schema, first and last data page, and row count, so the database survives a restart.
+
+* On startup, the catalog is loaded from page 0 (a magic number confirms the file is a MiniDB database).
+* B+ Tree indexes are kept in memory and **rebuilt with one sequential scan** per table at startup. This keeps the index always consistent with the data.
+* Each insert writes the **data page first and the catalog last**. If the program stops between the two writes, the new row is simply not counted; existing rows are never overwritten.
+* The first column of a table is its primary key when it is an `INT`. It is indexed and must be unique.
+
+---
+
 ### Interactive REPL
 
-The engine provides an interactive command-line interface for working with the database.
+The engine provides an interactive command-line interface that accepts the SQL statements above, one per line.
 
 Supported operations include:
 
-* Record insertion
+* Creating tables with a custom schema
+* Inserting one or more rows
 * Sequential table scans
+* Column projection (`SELECT name FROM ...`)
 * Predicate filtering
-* Indexed lookups
+* Indexed primary-key lookups
 
 ---
 
@@ -139,13 +174,29 @@ The database uses a fixed-size page-based storage model.
 Database File (.db)
 
 │
-├── Page 0   (4096 bytes)
-├── Page 1   (4096 bytes)
-├── Page 2   (4096 bytes)
-└── Page N   (4096 bytes)
+├── Page 0   (4096 bytes)   system catalog
+├── Page 1   (4096 bytes)   data page
+├── Page 2   (4096 bytes)   data page
+└── Page N   (4096 bytes)   data page
 ```
 
-Each page stores serialized rows according to the table schema.
+**Page 0 (catalog):**
+
+```text
+[ magic "MINIDB" | version | next free page | number of tables |
+  table entry 0 | table entry 1 | ... ]
+
+table entry = name, columns (name, type, size),
+              first data page, last data page, row count
+```
+
+**Data pages:**
+
+```text
+[ next page id (4 B) | row 0 | row 1 | ... | row k ]
+```
+
+Each data page stores serialized rows of one table according to its schema. A table's pages form a **linked list** through the `next page id` field, so several tables can share one file and grow independently.
 
 The `StorageManager` is responsible for reading and writing these database pages to the underlying file.
 
@@ -257,14 +308,14 @@ time.
 
 For an indexed query such as:
 
-```text
-SELECT WHERE id = 42
+```sql
+SELECT * FROM users WHERE id = 42;
 ```
 
 the execution flow is:
 
 ```text
-SELECT WHERE id = 42
+SELECT * FROM users WHERE id = 42
         │
         ▼
 IndexScanExecutor
@@ -356,9 +407,12 @@ Database-Engine/
 │
 ├── include/
 │   ├── BPlusTree.h
+│   ├── Catalog.h
+│   ├── Database.h
 │   ├── ExecutionEngine.h
 │   ├── Expression.h
 │   ├── Page.h
+│   ├── Parser.h
 │   ├── REPL.h
 │   ├── Row.h
 │   ├── Schema.h
@@ -366,11 +420,13 @@ Database-Engine/
 │   └── Types.h
 │
 ├── src/
+│   ├── Catalog.cpp
+│   ├── Database.cpp
 │   ├── ExecutionEngine.cpp
 │   ├── Expression.cpp
+│   ├── Parser.cpp
 │   ├── REPL.cpp
 │   ├── Row.cpp
-│   ├── Schema.cpp
 │   └── StorageManager.cpp
 │
 ├── main.cpp
@@ -411,24 +467,36 @@ cmake --build .
 After building the project:
 
 ```bash
-./db_engine
+./db_engine            # uses minidb.db
+./db_engine mydata.db  # or choose a file
 ```
 
-This starts the interactive database REPL.
+This starts the interactive database REPL. The file is created if it does not exist, and reopened with all its tables if it does.
 
 ---
 
 ## Example Session
 
 ```text
-> INSERT 1 Alice
-Row inserted successfully.
+db> CREATE TABLE users (id INT, name VARCHAR(32));
+Table 'users' created.
+db> INSERT INTO users VALUES (1, 'alice'), (2, 'bob');
+Inserted 2 rows.
+db> SELECT * FROM users;
+id | name
+1 | alice
+2 | bob
+(2 rows)
+db> EXIT
 
-> SELECT
-1 Alice
+$ ./db_engine          # restart: data is still there
 
-> SELECT WHERE id = 1
-1 Alice
+db> SELECT name FROM users WHERE id = 2;
+name
+bob
+(1 row)
+db> INSERT INTO users VALUES (2, 'carol');
+Error: Duplicate primary key 2.
 ```
 
 ---
@@ -440,6 +508,7 @@ Row inserted successfully.
 | Sequential Scan | O(n)       |
 | Indexed Lookup  | O(log n)   |
 | B+ Tree Insert  | O(log n)   |
+| Startup index rebuild | O(n log n) |
 
 ---
 
@@ -447,6 +516,10 @@ Row inserted successfully.
 
 The project provides hands-on implementations of several fundamental database concepts:
 
+* SQL tokenizer and recursive descent parser
+* System catalog (metadata on page 0)
+* Durable on-disk persistence across restarts
+* Primary-key uniqueness constraint
 * Page-based storage architecture
 * Fixed-size database pages
 * Binary serialization
@@ -471,12 +544,11 @@ Planned improvements include:
 
 * Buffer Pool Manager
 * Slotted Pages
-* SQL Parser
 * Delete Executor
 * Update Executor
 * Join Executor
 * Transactions
-* Write-Ahead Logging (WAL)
+* Write-Ahead Logging (WAL) for full crash recovery
 * Secondary Indexes
 
 ---

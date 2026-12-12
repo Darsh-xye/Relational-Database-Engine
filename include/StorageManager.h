@@ -16,6 +16,9 @@ public:
     // Destructor: Closes the file
     ~StorageManager();
 
+    // True if the file has no bytes yet (a brand new database)
+    bool isEmpty();
+
     // Read a specific page from disk into memory
     bool readPage(int pageId, Page& page);
 

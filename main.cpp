@@ -1,34 +1,20 @@
 #include <iostream>
-#include <vector>
-#include "include/StorageManager.h"
-#include "include/Schema.h"
-#include "include/Row.h"
-#include "include/ExecutionEngine.h"
-#include "include/BPlusTree.h"
+#include "include/Database.h"
 #include "include/REPL.h"
 
-int main() {
-    std::cout << "Initializing Database Engine with B+ Tree Index..." << std::endl;
+// Usage: db_engine [database file]   (default: minidb.db)
+int main(int argc, char* argv[]) {
+    std::string filename = argc > 1 ? argv[1] : "minidb.db";
 
-    // 1. Define our Schema (id: INT, name: VARCHAR(32))
-    std::vector<Column> columns = {
-        {"id", DataType::INT, 4},
-        {"name", DataType::VARCHAR, 32}
-    };
-    Schema schema(columns);
+    try {
+        Database db(filename);
+        std::cout << "Opened database '" << filename << "'." << std::endl;
 
-    // Create a StorageManager
-    StorageManager storage("test_db.bin");
-    ExecutionContext context;
-    context.storage = &storage;
-
-    // Create and populate the B+ Tree
-    BPlusTree<int, Row> index(4);
-
-    // Start REPL
-    REPL repl(&context, schema, &index);
-    repl.start();
-
+        REPL repl(&db);
+        repl.start();
+    } catch (const std::exception& e) {
+        std::cerr << "Fatal error: " << e.what() << std::endl;
+        return 1;
+    }
     return 0;
 }
-
