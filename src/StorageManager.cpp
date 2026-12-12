@@ -2,6 +2,12 @@
 #include <stdexcept>
 #include <iostream>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 StorageManager::StorageManager(const std::string& dbFilename) : filename(dbFilename) {
     // Try to open existing file for read/write
     fileStream.open(filename, std::ios::in | std::ios::out | std::ios::binary);
@@ -18,12 +24,25 @@ StorageManager::StorageManager(const std::string& dbFilename) : filename(dbFilen
             throw std::runtime_error("Failed to open or create database file.");
         }
     }
+
+#ifndef _WIN32
+    // Two processes writing the same file would corrupt it, so take an
+    // exclusive lock. The OS releases it automatically if the process dies.
+    lockFd = ::open(filename.c_str(), O_RDWR);
+    if (lockFd < 0 || ::flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
+        if (lockFd >= 0) ::close(lockFd);
+        throw std::runtime_error("Database file '" + filename + "' is already in use by another process.");
+    }
+#endif
 }
 
 StorageManager::~StorageManager() {
     if (fileStream.is_open()) {
         fileStream.close();
     }
+#ifndef _WIN32
+    if (lockFd >= 0) ::close(lockFd); // also releases the lock
+#endif
 }
 
 bool StorageManager::readPage(int pageId, Page& page) {

@@ -8,6 +8,7 @@ class StorageManager {
 private:
     std::string filename;
     std::fstream fileStream;
+    int lockFd = -1; // holds an exclusive lock on the file while it is open
 
 public:
     // Constructor: Opens the file, creates it if it doesn't exist.

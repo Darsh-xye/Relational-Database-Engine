@@ -18,6 +18,7 @@ The project implements **page-based storage, persistent binary serialization, a 
   * [SQL Parser](#sql-parser)
   * [System Catalog and Persistence](#system-catalog-and-persistence)
   * [Interactive REPL](#interactive-repl)
+  * [HTTP Server](#http-server)
 * [Storage Layout](#storage-layout)
 * [Row Serialization](#row-serialization)
 * [Volcano Iterator Model](#volcano-iterator-model)
@@ -41,11 +42,16 @@ The project implements **page-based storage, persistent binary serialization, a 
 The database engine is organized into separate storage, execution, and indexing components.
 
 ```text
-                              REPL
+          REPL (terminal)              HTTP Server (POST /query, JSON)
+                │                                │
+                └───────────────┬────────────────┘
                                 │  SQL text
                                 ▼
                      Tokenizer → SQL Parser
                                 │  Statement (AST)
+                                ▼
+              Cost-Based Optimizer  ◄──── Histogram statistics
+                                │  chosen plan
                                 ▼
                    Query Execution Engine  ◄──── System Catalog (page 0)
                                 │
@@ -64,7 +70,7 @@ The database engine is organized into separate storage, execution, and indexing 
                        Database File (.db)
 ```
 
-The REPL interacts with the query execution engine, which uses physical executors to retrieve or modify records. The storage manager provides persistent page-level access to the database file, while indexed queries can use the B+ Tree.
+The REPL and the HTTP server both send SQL to the same engine. The optimizer chooses a plan, and the query execution engine which runs it with physical executors that retrieve or modify records. The storage manager provides persistent page-level access to the database file, while indexed queries can use the B+ Tree.
 
 ---
 
@@ -210,6 +216,31 @@ Supported operations include:
 * Predicate filtering with `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` and `AND`
 * Indexed primary-key lookups and range scans
 * `EXPLAIN` to show the optimizer's chosen plan
+
+---
+
+### HTTP Server
+
+With `--server`, the engine runs as a network service instead of a REPL, so any program can send it SQL.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `GET /health` | | `{"status": "ok"}` |
+| `POST /query` | `{"sql": "SELECT ..."}` | `{"columns": [...], "rows": [[...]], "message": "..."}` |
+
+Errors (bad SQL, unknown table, invalid JSON) return HTTP `400` with `{"error": "..."}`.
+
+```bash
+./db_engine --server --port 5433 mydata.db
+
+curl -X POST localhost:5433/query -d '{"sql": "SELECT * FROM users WHERE id = 1"}'
+# {"columns":["id","name"],"message":"(1 row)","rows":[[1,"alice"]]}
+```
+
+* **Concurrency:** requests are accepted on a thread pool, and a mutex lets one statement run at a time, so concurrent clients never corrupt data.
+* **Safe file access:** the database file is locked while open, so a second process (another server or a REPL) cannot write to it at the same time.
+* **Graceful shutdown:** `Ctrl+C` or `SIGTERM` (sent by `docker stop`) stops the server cleanly.
+* Built with [cpp-httplib](https://github.com/yhirose/cpp-httplib) and [nlohmann/json](https://github.com/nlohmann/json) (single-header libraries in `third_party/`).
 
 ---
 
@@ -466,6 +497,7 @@ Database-Engine/
 │   ├── REPL.h
 │   ├── Row.h
 │   ├── Schema.h
+│   ├── Server.h
 │   ├── StorageManager.h
 │   └── Types.h
 │
@@ -477,7 +509,10 @@ Database-Engine/
 │   ├── Parser.cpp
 │   ├── REPL.cpp
 │   ├── Row.cpp
+│   ├── Server.cpp
 │   └── StorageManager.cpp
+│
+├── third_party/        (cpp-httplib, nlohmann/json)
 │
 ├── main.cpp
 └── CMakeLists.txt
@@ -489,15 +524,17 @@ Database-Engine/
 
 ### Requirements
 
-* C++ compatible compiler
+* C++17 compiler (GCC, Clang or MSVC)
 * CMake 3.10+
+
+No other dependencies: the HTTP and JSON libraries are included in `third_party/`.
 
 Clone the repository:
 
 ```bash
-git clone https://github.com/priyanshu10082/Database-Engine.git
+git clone https://github.com/Darsh-xye/Relational-Database-Engine.git
 
-cd Database-Engine
+cd Relational-Database-Engine
 ```
 
 Create a build directory and compile:
@@ -517,11 +554,14 @@ cmake --build .
 After building the project:
 
 ```bash
-./db_engine            # uses minidb.db
-./db_engine mydata.db  # or choose a file
+./db_engine            # REPL, uses minidb.db
+./db_engine mydata.db  # REPL, choose a file
+
+./db_engine --server                                   # HTTP server on 127.0.0.1:5433
+./db_engine --server --host 0.0.0.0 --port 8080 my.db  # listen on all interfaces
 ```
 
-This starts the interactive database REPL. The file is created if it does not exist, and reopened with all its tables if it does.
+The file is created if it does not exist, and reopened with all its tables if it does.
 
 ---
 
@@ -601,6 +641,10 @@ The project provides hands-on implementations of several fundamental database co
 * Dynamic B+ Tree node splitting
 * Modular query execution
 * REPL-based database interaction
+* Client-server architecture (HTTP + JSON API)
+* Thread-safe request handling with a mutex
+* Exclusive file locking
+* Graceful shutdown on SIGTERM
 
 ---
 
