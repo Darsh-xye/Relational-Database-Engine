@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: C++ unit tests (GoogleTest)
+        run: ctest --test-dir build --output-on-failure
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package
+        run: pip install -e "python[test]"
+
+      - name: Python tests (pytest, against the server binary)
+        run: pytest python/tests -v
+        env:
+          MINIDB_BINARY: build/db_engine
+
+  docker:
+    name: Docker image
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # to publish to GitHub Container Registry
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build server image
+        run: docker build -t minidb:ci .
+
+      - name: Smoke test the image
+        run: |
+          docker run -d --name minidb -p 5433:5433 minidb:ci
+          for i in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' minidb)" = healthy ] && break
+            sleep 1
+          done
+          docker inspect -f '{{.State.Health.Status}}' minidb | grep -q healthy
+
+          query() { curl -fsS -X POST localhost:5433/query -d "{\"sql\": \"$1\"}"; echo; }
+          query "CREATE TABLE t (id INT, name VARCHAR(10))"
+          query "INSERT INTO t VALUES (1, 'a'), (2, 'b')"
+          query "SELECT * FROM t WHERE id = 2" | grep -q '\[\[2,"b"\]\]'
+
+          docker stop minidb
+          docker logs minidb | tail -1 | grep -q "Server stopped."
+
+      - name: Build Jupyter image
+        run: docker build -f docker/jupyter.Dockerfile -t minidb-jupyter:ci .
+
+      - name: Publish to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/minidb"   # registry names must be lowercase
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag minidb:ci "$IMAGE:latest"
+          docker tag minidb:ci "$IMAGE:${GITHUB_SHA::7}"
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${GITHUB_SHA::7}"

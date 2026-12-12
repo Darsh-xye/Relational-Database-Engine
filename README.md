@@ -1,5 +1,7 @@
 # Lightweight Database Engine
 
+[![CI](https://github.com/Darsh-xye/Relational-Database-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/Darsh-xye/Relational-Database-Engine/actions/workflows/ci.yml)
+
 A lightweight **relational database engine built from scratch in C++** to explore the internal architecture of modern database systems.
 
 The project implements **page-based storage, persistent binary serialization, a SQL parser, a Volcano-style query execution engine, B+ Tree indexing with range scans, and a cost-based query optimizer driven by histogram statistics**, while emphasizing modular software design, extensibility, and core database internals.
@@ -31,6 +33,7 @@ The project implements **page-based storage, persistent binary serialization, a 
 * [Build](#build)
 * [Run](#run)
 * [Run with Docker](#run-with-docker)
+* [Testing and CI](#testing-and-ci)
 * [Example Session](#example-session)
 * [Time Complexity](#time-complexity)
 * [Database Concepts Demonstrated](#database-concepts-demonstrated)
@@ -566,6 +569,12 @@ Database-Engine/
 │
 ├── third_party/        (cpp-httplib, nlohmann/json)
 │
+├── tests/
+│   └── cpp/            (GoogleTest unit tests)
+│
+├── .github/workflows/
+│   └── ci.yml          (GitHub Actions)
+│
 ├── notebooks/
 │   └── quickstart.ipynb
 │
@@ -577,6 +586,7 @@ Database-Engine/
 ├── python/             (pip package "minidb")
 │   ├── minidb/__init__.py            DB-API 2.0 driver
 │   ├── minidb/sqlalchemy_dialect.py  SQLAlchemy dialect
+│   ├── tests/                        pytest suite
 │   └── pyproject.toml
 │
 ├── main.cpp
@@ -592,7 +602,7 @@ Database-Engine/
 * C++17 compiler (GCC, Clang or MSVC)
 * CMake 3.10+
 
-No other dependencies: the HTTP and JSON libraries are included in `third_party/`.
+No other dependencies: the HTTP and JSON libraries are included in `third_party/`. The unit tests use GoogleTest, which CMake downloads the first time (skip the tests with `-DBUILD_TESTING=OFF`).
 
 Clone the repository:
 
@@ -661,6 +671,34 @@ docker run -d -p 127.0.0.1:5433:5433 -v minidb-data:/data minidb
 ```
 
 > On Linux, the Jupyter container runs as user id 1000. If your user id is different, notebooks you save in `notebooks/` may need `sudo chown`.
+
+---
+
+## Testing and CI
+
+**C++ unit tests** ([GoogleTest](https://github.com/google/googletest), `tests/cpp/`): the tokenizer and parser, the B+ Tree (thousands of shuffled inserts, sorted leaf order), the histogram estimates, and the database end to end: persistence across reopen, tables spanning many pages, constraint errors, file locking, the optimizer's plan choice, and 200 random range queries checked against a brute-force answer.
+
+```bash
+cmake -S . -B build && cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+**Python tests** ([pytest](https://pytest.org), `python/tests/`): start a real server on a free port, then test the DB-API driver (parameters, fetch methods, error classes), the SQLAlchemy dialect (queries, reflection, `select()`) and pandas (`read_sql`, `read_sql_table`).
+
+```bash
+pip install -e "python[test]"
+pytest python/tests
+```
+
+**GitHub Actions** (`.github/workflows/ci.yml`) runs on every push and pull request:
+
+1. **Build and test:** compile, run the C++ tests, then the Python tests against the compiled server.
+2. **Docker image** (only if the tests pass): build the image, smoke-test it (start it, wait for the health check, run SQL over HTTP, stop it), and build the Jupyter image.
+3. **Publish** (pushes to `main` only): push the image to GitHub Container Registry as `ghcr.io/darsh-xye/minidb:latest`.
+
+```bash
+docker pull ghcr.io/darsh-xye/minidb:latest
+```
 
 ---
 
@@ -748,6 +786,8 @@ The project provides hands-on implementations of several fundamental database co
 * SQLAlchemy dialect and schema reflection
 * pandas integration (`read_sql`, `read_sql_table`)
 * Containerization: multi-stage Docker build, Docker Compose, volumes, health checks
+* Unit and integration testing (GoogleTest, pytest)
+* CI/CD with GitHub Actions and GitHub Container Registry
 
 ---
 

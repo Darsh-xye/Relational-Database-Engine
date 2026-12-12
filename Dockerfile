@@ -17,7 +17,7 @@ COPY include include
 COPY src src
 COPY third_party third_party
 
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
  && cmake --build build -j"$(nproc)"
 
 # ---------- Stage 2: run ----------
