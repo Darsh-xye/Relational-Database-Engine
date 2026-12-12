@@ -6,6 +6,17 @@
 #include <string>
 #include <vector>
 
+// The optimizer's choice for reading a table, with the numbers behind it
+struct AccessPlan {
+    bool hasKeyRange = false;   // does the WHERE clause limit the primary key?
+    long long low = 0;          // primary key range [low, high]
+    long long high = 0;
+    double estimatedRows = 0;   // from the histogram
+    double seqScanCost = 0;     // page reads for a sequential scan
+    double indexScanCost = 0;   // page reads for an index scan
+    bool useIndex = false;
+};
+
 // The result of one SQL statement
 struct QueryResult {
     std::vector<std::string> columns;          // empty for CREATE / INSERT
@@ -26,9 +37,15 @@ private:
     // with one sequential scan per table.
     void rebuildIndexes();
 
+    // Rebuilds the table's histogram if it has grown by 20% or more
+    void refreshStatistics(TableInfo* table);
+
     QueryResult executeCreateTable(const CreateTableStatement& stmt);
     QueryResult executeInsert(const InsertStatement& stmt);
     QueryResult executeSelect(const SelectStatement& stmt);
+
+    // Cost-based optimizer: picks IndexScan or SeqScan for a SELECT
+    AccessPlan chooseAccessPlan(TableInfo* table, const std::vector<Condition>& where);
 
 public:
     explicit Database(const std::string& filename);

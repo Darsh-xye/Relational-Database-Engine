@@ -1,6 +1,7 @@
 #pragma once
 #include "Schema.h"
 #include "Types.h"
+#include "Expression.h"
 #include <string>
 #include <vector>
 
@@ -11,7 +12,7 @@ enum class TokenType {
     IDENTIFIER, // keywords and names: SELECT, users, id
     NUMBER,     // 42, -7
     STRING,     // 'alice'
-    SYMBOL,     // ( ) , * = ;
+    SYMBOL,     // ( ) , * ; = < <= > >=
     END         // end of input
 };
 
@@ -36,12 +37,18 @@ struct InsertStatement {
     std::vector<std::vector<DBValue>> rows; // VALUES (...), (...)
 };
 
+// One condition of a WHERE clause: <column> <op> <value>
+struct Condition {
+    std::string column;
+    CompareOp op;
+    DBValue value;
+};
+
 struct SelectStatement {
     std::string table;
     std::vector<std::string> columns; // empty means SELECT *
-    bool hasWhere = false;
-    std::string whereColumn;          // WHERE <column> = <value>
-    DBValue whereValue;
+    std::vector<Condition> where;     // all must be true (joined by AND)
+    bool explain = false;             // EXPLAIN SELECT ...: show the plan, don't run it
 };
 
 // Only the field that matches `type` is filled in
@@ -55,12 +62,14 @@ struct Statement {
 // ---------- Parser ----------
 // A recursive descent parser: one function per grammar rule.
 //
-//   statement    := create | insert | select  [;]
+//   statement    := create | insert | [EXPLAIN] select  [;]
 //   create       := CREATE TABLE name ( columnDef {, columnDef} )
 //   columnDef    := name ( INT | VARCHAR ( number ) )
 //   insert       := INSERT INTO name VALUES valueList {, valueList}
 //   valueList    := ( value {, value} )
-//   select       := SELECT ( * | name {, name} ) FROM name [WHERE name = value]
+//   select       := SELECT ( * | name {, name} ) FROM name [WHERE condition {AND condition}]
+//   condition    := name op value | name BETWEEN value AND value
+//   op           := = | < | <= | > | >=
 //   value        := number | string
 //
 // Keywords are case-insensitive. Names are stored in lowercase.
@@ -77,6 +86,7 @@ private:
     void expectSymbol(const std::string& symbol);
     std::string parseName();
     DBValue parseValue();
+    void parseCondition(std::vector<Condition>& where);
 
     Statement parseCreateTable();
     Statement parseInsert();

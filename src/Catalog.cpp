@@ -94,7 +94,7 @@ void Catalog::load() {
         table->rowCount = readU32(page, offset);
 
         if (!columns.empty() && columns[0].type == DataType::INT) {
-            table->index = std::make_unique<BPlusTree<int, Row>>(4); // filled by Database
+            table->index = std::make_unique<BPlusTree<int, RecordId>>(INDEX_ORDER); // filled by Database
         }
 
         offset = entryStart + TABLE_ENTRY_SIZE;
@@ -169,7 +169,7 @@ TableInfo* Catalog::createTable(const std::string& name, const Schema& schema) {
 
     const auto& columns = schema.getColumns();
     if (!columns.empty() && columns[0].type == DataType::INT) {
-        table->index = std::make_unique<BPlusTree<int, Row>>(4);
+        table->index = std::make_unique<BPlusTree<int, RecordId>>(INDEX_ORDER);
     }
 
     tables.push_back(std::move(table));

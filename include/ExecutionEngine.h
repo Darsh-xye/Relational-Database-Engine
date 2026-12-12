@@ -42,6 +42,9 @@ public:
 
     void init() override;
     bool next(Row* row) override;
+
+    // Location of the row most recently returned by next()
+    RecordId lastRecordId() const;
 };
 
 // InsertExecutor
@@ -68,26 +71,33 @@ class FilterExecutor : public AbstractExecutor {
 private:
     std::unique_ptr<AbstractExecutor> child;
     std::unique_ptr<AbstractExpression> predicate;
-    Schema schema;
 
 public:
     FilterExecutor(ExecutionContext* ctx, std::unique_ptr<AbstractExecutor> child,
-                   std::unique_ptr<AbstractExpression> predicate, const Schema& schema);
+                   std::unique_ptr<AbstractExpression> predicate);
 
     void init() override;
     bool next(Row* row) override;
 };
 
 // IndexScanExecutor
-// Uses a B+ tree to find a row by its integer primary key.
+// Returns the rows whose primary key is in [low, high], in key order.
+// It finds the first leaf with the B+ Tree, then walks the linked leaves.
+// Each match is fetched from disk by its RecordId: one page read per row.
+// (A point lookup "id = 5" is simply the range [5, 5].)
 class IndexScanExecutor : public AbstractExecutor {
 private:
-    BPlusTree<int, Row>* bplusTree;
-    int searchKey;
-    bool executed; // Ensures we only return the row once
+    using Tree = BPlusTree<int, RecordId>;
+
+    const TableInfo* table;
+    long long low;
+    long long high;
+
+    typename Tree::LeafNode* currentLeaf;
+    size_t positionInLeaf;
 
 public:
-    IndexScanExecutor(ExecutionContext* ctx, BPlusTree<int, Row>* tree, int key);
+    IndexScanExecutor(ExecutionContext* ctx, const TableInfo* table, long long low, long long high);
 
     void init() override;
     bool next(Row* row) override;

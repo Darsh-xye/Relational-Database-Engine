@@ -18,6 +18,13 @@ constexpr uint32_t HEADER_PAGE_ID = 0;
 constexpr size_t DATA_PAGE_HEADER_SIZE = sizeof(uint32_t);
 constexpr uint32_t NO_NEXT_PAGE = 0;
 
+// Where a row lives on disk: which data page, and which slot in that page.
+// The B+ Tree index maps a key to a RecordId instead of storing the row.
+struct RecordId {
+    uint32_t pageId = NO_NEXT_PAGE;
+    uint32_t slot = 0;
+};
+
 class Page {
 public:
     // The raw bytes of the page

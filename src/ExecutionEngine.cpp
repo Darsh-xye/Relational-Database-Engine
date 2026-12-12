@@ -1,4 +1,6 @@
 #include "../include/ExecutionEngine.h"
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 // --- SeqScanExecutor ---
@@ -40,6 +42,13 @@ bool SeqScanExecutor::next(Row* row) {
     return true;
 }
 
+RecordId SeqScanExecutor::lastRecordId() const {
+    RecordId rid;
+    rid.pageId = currentPageId;
+    rid.slot = currentRowInPage - 1;
+    return rid;
+}
+
 // --- InsertExecutor ---
 InsertExecutor::InsertExecutor(ExecutionContext* ctx, TableInfo* table, const std::vector<Row>& rows)
     : AbstractExecutor(ctx), table(table), rowsToInsert(rows), rowsInserted(0) {}
@@ -58,6 +67,7 @@ bool InsertExecutor::next(Row* row) {
     uint32_t rowsPerPage = table->rowsPerPage();
     uint32_t rowSize = table->schema.getRowSize();
     uint32_t slot = table->rowCount % rowsPerPage;
+    RecordId rid;
 
     if (table->rowCount > 0 && slot == 0) {
         // Last page is full: start a new page and link it to the old last page
@@ -73,12 +83,16 @@ bool InsertExecutor::next(Row* row) {
         storage->writePage(table->lastPageId, lastPage);
 
         table->lastPageId = newPageId;
+        rid.pageId = newPageId;
+        rid.slot = 0;
     } else {
         // Room left on the last page: write the row into the next free slot
         Page lastPage;
         storage->readPage(table->lastPageId, lastPage);
         newRow.serialize(lastPage.rowData() + slot * rowSize, table->schema);
         storage->writePage(table->lastPageId, lastPage);
+        rid.pageId = table->lastPageId;
+        rid.slot = slot;
     }
 
     // Only now record the row in the catalog
@@ -86,7 +100,7 @@ bool InsertExecutor::next(Row* row) {
     context->catalog->save();
 
     if (table->index) {
-        table->index->insert(newRow.getValues()[0].intValue, newRow);
+        table->index->insert(newRow.getValues()[0].intValue, rid);
     }
 
     if (row) {
@@ -98,8 +112,8 @@ bool InsertExecutor::next(Row* row) {
 
 // --- FilterExecutor ---
 FilterExecutor::FilterExecutor(ExecutionContext* ctx, std::unique_ptr<AbstractExecutor> child,
-                               std::unique_ptr<AbstractExpression> predicate, const Schema& schema)
-    : AbstractExecutor(ctx), child(std::move(child)), predicate(std::move(predicate)), schema(schema) {}
+                               std::unique_ptr<AbstractExpression> predicate)
+    : AbstractExecutor(ctx), child(std::move(child)), predicate(std::move(predicate)) {}
 
 void FilterExecutor::init() {
     child->init();
@@ -107,7 +121,7 @@ void FilterExecutor::init() {
 
 bool FilterExecutor::next(Row* row) {
     while (child->next(row)) {
-        if (predicate->evaluate(*row, schema)) {
+        if (predicate->evaluate(*row)) {
             return true;
         }
     }
@@ -115,21 +129,50 @@ bool FilterExecutor::next(Row* row) {
 }
 
 // --- IndexScanExecutor ---
-IndexScanExecutor::IndexScanExecutor(ExecutionContext* ctx, BPlusTree<int, Row>* tree, int key)
-    : AbstractExecutor(ctx), bplusTree(tree), searchKey(key), executed(false) {}
+IndexScanExecutor::IndexScanExecutor(ExecutionContext* ctx, const TableInfo* table, long long low, long long high)
+    : AbstractExecutor(ctx), table(table), low(low), high(high), currentLeaf(nullptr), positionInLeaf(0) {}
 
 void IndexScanExecutor::init() {
-    executed = false;
+    currentLeaf = nullptr;
+    positionInLeaf = 0;
+    if (low > high) return; // empty range
+
+    // Clamp to the int range so the key can be passed to the tree safely
+    int startKey = static_cast<int>(std::max<long long>(low, std::numeric_limits<int>::min()));
+    currentLeaf = table->index->findLeaf(startKey);
+    if (currentLeaf) {
+        const auto& keys = currentLeaf->keys;
+        positionInLeaf = std::lower_bound(keys.begin(), keys.end(), startKey) - keys.begin();
+    }
 }
 
 bool IndexScanExecutor::next(Row* row) {
-    if (executed) {
-        return false; // Only one match expected for primary key, and we already returned it
-    }
+    while (currentLeaf != nullptr) {
+        if (positionInLeaf >= currentLeaf->keys.size()) {
+            // End of this leaf: move to the next one
+            currentLeaf = currentLeaf->next;
+            positionInLeaf = 0;
+            continue;
+        }
 
-    executed = true;
-    if (row != nullptr) {
-        return bplusTree->search(searchKey, *row);
+        int key = currentLeaf->keys[positionInLeaf];
+        if (key > high) {
+            currentLeaf = nullptr; // past the end of the range
+            return false;
+        }
+
+        RecordId rid = currentLeaf->values[positionInLeaf];
+        positionInLeaf++;
+
+        if (row) {
+            // Fetch the row from disk
+            Page page;
+            if (!context->storage->readPage(rid.pageId, page)) {
+                throw std::runtime_error("Index points to a missing page.");
+            }
+            row->deserialize(page.rowData() + rid.slot * table->schema.getRowSize(), table->schema);
+        }
+        return true;
     }
-    return false;
+    return false; // EOF
 }

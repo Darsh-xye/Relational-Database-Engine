@@ -66,7 +66,10 @@ std::vector<Token> tokenize(const std::string& sql) {
                 value += sql[i++];
             }
             tokens.push_back({TokenType::STRING, value});
-        } else if (std::string("(),*=;").find(c) != std::string::npos) {
+        } else if ((c == '<' || c == '>') && i + 1 < sql.size() && sql[i + 1] == '=') {
+            tokens.push_back({TokenType::SYMBOL, sql.substr(i, 2)}); // <= or >=
+            i += 2;
+        } else if (std::string("(),*;=<>").find(c) != std::string::npos) {
             tokens.push_back({TokenType::SYMBOL, std::string(1, c)});
             ++i;
         } else {
@@ -147,8 +150,13 @@ Statement Parser::parse() {
         statement = parseInsert();
     } else if (isKeyword("SELECT")) {
         statement = parseSelect();
+    } else if (isKeyword("EXPLAIN")) {
+        ++pos;
+        if (!isKeyword("SELECT")) throw syntaxError("EXPLAIN only works with SELECT");
+        statement = parseSelect();
+        statement.select.explain = true;
     } else {
-        throw syntaxError("expected CREATE, INSERT or SELECT but found " + describe(peek()));
+        throw syntaxError("expected CREATE, INSERT, SELECT or EXPLAIN but found " + describe(peek()));
     }
 
     matchSymbol(";"); // optional semicolon
@@ -226,7 +234,7 @@ Statement Parser::parseInsert() {
     return statement;
 }
 
-// SELECT ( * | name {, name} ) FROM name [WHERE name = value]
+// SELECT ( * | name {, name} ) FROM name [WHERE condition {AND condition}]
 Statement Parser::parseSelect() {
     Statement statement;
     statement.type = StatementType::SELECT;
@@ -246,11 +254,38 @@ Statement Parser::parseSelect() {
 
     if (isKeyword("WHERE")) {
         ++pos;
-        select.hasWhere = true;
-        select.whereColumn = parseName();
-        expectSymbol("=");
-        select.whereValue = parseValue();
+        parseCondition(select.where);
+        while (isKeyword("AND")) {
+            ++pos;
+            parseCondition(select.where);
+        }
     }
 
     return statement;
+}
+
+// condition := name op value | name BETWEEN value AND value
+// BETWEEN a AND b is stored as two conditions: >= a and <= b
+void Parser::parseCondition(std::vector<Condition>& where) {
+    std::string column = parseName();
+
+    if (isKeyword("BETWEEN")) {
+        ++pos;
+        DBValue low = parseValue();
+        expectKeyword("AND");
+        DBValue high = parseValue();
+        where.push_back({column, CompareOp::GREATER_EQUAL, low});
+        where.push_back({column, CompareOp::LESS_EQUAL, high});
+        return;
+    }
+
+    CompareOp op;
+    if (matchSymbol("="))       op = CompareOp::EQUAL;
+    else if (matchSymbol("<=")) op = CompareOp::LESS_EQUAL;
+    else if (matchSymbol(">=")) op = CompareOp::GREATER_EQUAL;
+    else if (matchSymbol("<"))  op = CompareOp::LESS;
+    else if (matchSymbol(">"))  op = CompareOp::GREATER;
+    else throw syntaxError("expected =, <, <=, >, >= or BETWEEN but found " + describe(peek()));
+
+    where.push_back({column, op, parseValue()});
 }

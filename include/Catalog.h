@@ -2,6 +2,7 @@
 #include "Schema.h"
 #include "StorageManager.h"
 #include "BPlusTree.h"
+#include "Histogram.h"
 #include "Row.h"
 #include <memory>
 #include <string>
@@ -12,6 +13,7 @@ constexpr uint32_t MAX_TABLES = 10;
 constexpr uint32_t MAX_COLUMNS = 8;
 constexpr uint32_t MAX_NAME_LENGTH = 31;   // + 1 byte for '\0'
 constexpr uint32_t MAX_VARCHAR_SIZE = 255;
+constexpr size_t INDEX_ORDER = 4;          // max keys per B+ Tree node before it splits
 
 // Everything the engine knows about one table
 struct TableInfo {
@@ -22,8 +24,13 @@ struct TableInfo {
     uint32_t rowCount = 0;
 
     // In-memory B+ Tree on the first column (only if it is an INT).
+    // It maps each key to the row's location on disk (RecordId).
     // It is not saved to disk: it is rebuilt from the table at startup.
-    std::unique_ptr<BPlusTree<int, Row>> index;
+    std::unique_ptr<BPlusTree<int, RecordId>> index;
+
+    // Statistics on the key column, used by the optimizer.
+    // Rebuilt from the index when the table has grown by 20% or more.
+    Histogram keyHistogram;
 
     uint32_t rowsPerPage() const {
         return (PAGE_SIZE - DATA_PAGE_HEADER_SIZE) / schema.getRowSize();

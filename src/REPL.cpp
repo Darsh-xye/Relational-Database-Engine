@@ -52,5 +52,5 @@ void REPL::printResult(const QueryResult& result) {
             std::cout << std::endl;
         }
     }
-    std::cout << result.message << std::endl;
+    if (!result.message.empty()) std::cout << result.message << std::endl;
 }

@@ -2,7 +2,7 @@
 
 A lightweight **relational database engine built from scratch in C++** to explore the internal architecture of modern database systems.
 
-The project implements **page-based storage, persistent binary serialization, a Volcano-style query execution engine, and B+ Tree indexing**, while emphasizing modular software design, extensibility, and core database internals.
+The project implements **page-based storage, persistent binary serialization, a SQL parser, a Volcano-style query execution engine, B+ Tree indexing with range scans, and a cost-based query optimizer driven by histogram statistics**, while emphasizing modular software design, extensibility, and core database internals.
 
 ---
 
@@ -14,6 +14,7 @@ The project implements **page-based storage, persistent binary serialization, a 
   * [Storage Layer](#storage-layer)
   * [Query Execution Engine](#query-execution-engine)
   * [B+ Tree Index](#b-tree-index)
+  * [Cost-Based Query Optimizer](#cost-based-query-optimizer)
   * [SQL Parser](#sql-parser)
   * [System Catalog and Persistence](#system-catalog-and-persistence)
   * [Interactive REPL](#interactive-repl)
@@ -117,9 +118,52 @@ The index currently supports:
 
 * Insert
 * Point Lookup
+* **Range Scans** (find the first leaf, then follow the linked leaves)
 * Dynamic Node Splitting
 
-The B+ Tree is integrated with the query execution engine through `IndexScanExecutor`, allowing indexed queries to avoid scanning the entire table.
+The index maps each primary key to a **RecordId**, the row's location on disk (`page id`, `slot`), rather than storing a copy of the row. `IndexScanExecutor` uses it to answer both point lookups (`id = 42`) and range queries (`id BETWEEN 10 AND 20`, `id > 100`) without scanning the entire table.
+
+---
+
+### Cost-Based Query Optimizer
+
+When a query filters on the primary key, the engine can read the table in two ways:
+
+| Plan | How it works | Cost (page reads) |
+| --- | --- | --- |
+| **IndexScan** | Walk the B+ Tree range, fetch each row by its RecordId | about **1 per matching row** |
+| **SeqScan** + Filter | Read every page once, keep the rows that match | **number of pages** in the table |
+
+An index scan wins for a narrow range, but for a wide range it costs more than reading the table in order. To choose, the optimizer needs to know how many rows will match **before** running the query, which is called **cardinality estimation**.
+
+It uses an **equi-width histogram** on the primary key: the key range is split into 64 equal buckets, each counting its rows. The estimate for a range adds up the overlapping buckets, assuming values are spread evenly inside a bucket.
+
+```text
+1. Conditions on the key   →  one range [low, high]      (id > 10 AND id <= 50 → [11, 50])
+2. Histogram               →  estimated matching rows    (selectivity × row count)
+3. Cost model              →  index cost = estimated rows,  seq cost = number of pages
+4. Pick the cheaper plan   →  remaining conditions become a Filter on top
+```
+
+* The histogram is built from the index's sorted leaves at startup, and rebuilt when the table has grown by 20% or more (estimates are scaled up in between).
+* `EXPLAIN SELECT ...` shows the chosen plan, the estimated rows and both costs.
+
+```text
+db> EXPLAIN SELECT * FROM big WHERE id BETWEEN 5000 AND 5100;
+plan
+IndexScan on big (id >= 5000 AND id <= 5100)
+Estimated rows: 10 of 100000
+Cost in page reads: index scan = 10, sequential scan = 491
+
+db> EXPLAIN SELECT * FROM big WHERE id > 100000;
+plan
+SeqScan on big
+Filter: id > 100000
+Estimated rows: 90100 of 100000
+Cost in page reads: index scan = 90100, sequential scan = 491
+```
+
+**Limitations:** estimates are least accurate for very narrow ranges, because of the even-spread assumption inside a bucket. The cost model counts page reads only, since there is no buffer pool yet.
 
 ---
 
@@ -132,7 +176,9 @@ statement  := create | insert | select  [;]
 create     := CREATE TABLE name ( columnDef {, columnDef} )
 columnDef  := name ( INT | VARCHAR ( number ) )
 insert     := INSERT INTO name VALUES ( value {, value} ) {, ( ... )}
-select     := SELECT ( * | name {, name} ) FROM name [WHERE name = value]
+select     := [EXPLAIN] SELECT ( * | name {, name} ) FROM name [WHERE condition {AND condition}]
+condition  := name op value | name BETWEEN value AND value
+op         := = | < | <= | > | >=
 value      := number | 'string'
 ```
 
@@ -161,8 +207,9 @@ Supported operations include:
 * Inserting one or more rows
 * Sequential table scans
 * Column projection (`SELECT name FROM ...`)
-* Predicate filtering
-* Indexed primary-key lookups
+* Predicate filtering with `=`, `<`, `<=`, `>`, `>=`, `BETWEEN` and `AND`
+* Indexed primary-key lookups and range scans
+* `EXPLAIN` to show the optimizer's chosen plan
 
 ---
 
@@ -309,34 +356,33 @@ time.
 For an indexed query such as:
 
 ```sql
-SELECT * FROM users WHERE id = 42;
+SELECT * FROM users WHERE id BETWEEN 40 AND 45;
 ```
 
 the execution flow is:
 
 ```text
-SELECT * FROM users WHERE id = 42
+SELECT * FROM users WHERE id BETWEEN 40 AND 45
         │
         ▼
-IndexScanExecutor
+Optimizer picks IndexScan (estimated rows < pages in table)
         │
         ▼
-B+ Tree Search
+B+ Tree: find the leaf containing 40
         │
         ▼
-Matching Row
+Walk linked leaves until key > 45
+        │
+        ▼
+For each key: RecordId → read page → deserialize row
         │
         ▼
 Return Result
 ```
 
-Instead of scanning every stored row, the B+ Tree directs the search toward the relevant key.
+Instead of scanning every stored row, the B+ Tree directs the search toward the relevant key. A point lookup (`id = 42`) is the range `[42, 42]`.
 
-This provides logarithmic lookup complexity:
-
-```text
-O(log n)
-```
+Finding the start of the range takes **O(log n)**, and returning `k` matching rows takes **O(k)** more.
 
 ---
 
@@ -356,7 +402,7 @@ A simplified B+ Tree structure can be represented as:
 
 Internal nodes contain separator keys that guide searches toward the appropriate child.
 
-The leaf nodes contain the indexed entries and are linked together, enabling efficient traversal across neighboring keys.
+The leaf nodes contain the indexed entries (key → RecordId) and are linked together, which is what makes range scans efficient.
 
 ### Supported Operations
 
@@ -364,7 +410,10 @@ The current B+ Tree implementation provides:
 
 * Insertion
 * Point lookup
+* Range scan
 * Dynamic node splitting
+
+During insertion, the path from the root to the leaf is remembered, so a split finds its parent node directly instead of searching the tree.
 
 Both insertion and point lookup have:
 
@@ -411,6 +460,7 @@ Database-Engine/
 │   ├── Database.h
 │   ├── ExecutionEngine.h
 │   ├── Expression.h
+│   ├── Histogram.h
 │   ├── Page.h
 │   ├── Parser.h
 │   ├── REPL.h
@@ -497,6 +547,16 @@ bob
 (1 row)
 db> INSERT INTO users VALUES (2, 'carol');
 Error: Duplicate primary key 2.
+db> SELECT * FROM users WHERE id >= 2 AND name = 'bob';
+id | name
+2 | bob
+(1 row)
+db> EXPLAIN SELECT * FROM users WHERE id >= 2 AND name = 'bob';
+plan
+IndexScan on users (id >= 2)
+Filter: name = 'bob'
+Estimated rows: 1.0 of 2
+Cost in page reads: index scan = 1.0, sequential scan = 1.0
 ```
 
 ---
@@ -507,6 +567,8 @@ Error: Duplicate primary key 2.
 | --------------- | ---------- |
 | Sequential Scan | O(n)       |
 | Indexed Lookup  | O(log n)   |
+| Index Range Scan (k matches) | O(log n + k) |
+| Histogram estimate | O(buckets) |
 | B+ Tree Insert  | O(log n)   |
 | Startup index rebuild | O(n log n) |
 
@@ -531,7 +593,11 @@ The project provides hands-on implementations of several fundamental database co
 * Sequential Scan
 * Predicate filtering
 * B+ Tree indexing
-* Indexed lookup
+* Indexed lookup and range scans
+* Record IDs (index entries point to rows on disk)
+* Cost-based query optimization
+* Cardinality estimation with equi-width histograms
+* EXPLAIN query plans
 * Dynamic B+ Tree node splitting
 * Modular query execution
 * REPL-based database interaction
@@ -543,6 +609,7 @@ The project provides hands-on implementations of several fundamental database co
 Planned improvements include:
 
 * Buffer Pool Manager
+* Histograms on non-key columns
 * Slotted Pages
 * Delete Executor
 * Update Executor
