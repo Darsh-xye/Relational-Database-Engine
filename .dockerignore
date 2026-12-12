@@ -1,0 +1,8 @@
+# Only send what the images need to the Docker build
+.git
+build/
+notebooks/
+**/__pycache__/
+**/*.egg-info/
+*.db
+*.bin

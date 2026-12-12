@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minidb"
+version = "0.1.0"
+description = "DB-API 2.0 driver and SQLAlchemy dialect for the MiniDB relational database engine"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+dependencies = []          # the driver only uses the standard library
+
+[project.optional-dependencies]
+sqlalchemy = ["sqlalchemy>=2.0"]
+pandas = ["sqlalchemy>=2.0", "pandas>=2.0"]
+test = ["pytest", "sqlalchemy>=2.0", "pandas>=2.0"]
+
+# Makes create_engine("minidb://...") find the dialect
+[project.entry-points."sqlalchemy.dialects"]
+minidb = "minidb.sqlalchemy_dialect:MiniDBDialect"
+
+[tool.setuptools]
+packages = ["minidb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,20 +1,13 @@
 #pragma once
-#include <string>
-#include "Schema.h"
-#include "ExecutionEngine.h"
-#include "BPlusTree.h"
+#include "Database.h"
 
 class REPL {
 private:
-    Schema schema;
-    ExecutionContext* context;
-    int totalRows;
-    BPlusTree<int, Row>* index;
+    Database* db;
 
-    void executeInsert(const std::string& args);
-    void executeSelect(const std::string& args);
+    void printResult(const QueryResult& result);
 
 public:
-    REPL(ExecutionContext* ctx, const Schema& schema, BPlusTree<int, Row>* idx);
+    explicit REPL(Database* db);
     void start();
 };

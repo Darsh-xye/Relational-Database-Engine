@@ -1,0 +1,33 @@
+# Starts the MiniDB server and a Jupyter notebook connected to it.
+#
+#   docker compose up --build
+#   open http://localhost:8888  (token: minidb, or set JUPYTER_TOKEN)
+
+services:
+  minidb:
+    build: .
+    image: minidb:latest
+    ports:
+      - "127.0.0.1:5433:5433"      # reachable from this computer only
+    volumes:
+      - minidb-data:/data          # database file survives restarts
+    restart: unless-stopped
+
+  jupyter:
+    build:
+      context: .
+      dockerfile: docker/jupyter.Dockerfile
+    image: minidb-jupyter:latest
+    ports:
+      - "127.0.0.1:8888:8888"
+    environment:
+      MINIDB_URL: minidb://minidb:5433   # "minidb" is the service name above
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN:-minidb}
+    volumes:
+      - ./notebooks:/home/analyst/notebooks
+    depends_on:
+      minidb:
+        condition: service_healthy   # wait until the health check passes
+
+volumes:
+  minidb-data:
