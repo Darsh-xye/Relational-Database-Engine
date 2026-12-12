@@ -30,6 +30,7 @@ The project implements **page-based storage, persistent binary serialization, a 
 * [Project Structure](#project-structure)
 * [Build](#build)
 * [Run](#run)
+* [Run with Docker](#run-with-docker)
 * [Example Session](#example-session)
 * [Time Complexity](#time-complexity)
 * [Database Concepts Demonstrated](#database-concepts-demonstrated)
@@ -565,6 +566,14 @@ Database-Engine/
 │
 ├── third_party/        (cpp-httplib, nlohmann/json)
 │
+├── notebooks/
+│   └── quickstart.ipynb
+│
+├── docker/
+│   └── jupyter.Dockerfile
+├── Dockerfile          (MiniDB server, multi-stage)
+├── docker-compose.yml  (server + Jupyter)
+│
 ├── python/             (pip package "minidb")
 │   ├── minidb/__init__.py            DB-API 2.0 driver
 │   ├── minidb/sqlalchemy_dialect.py  SQLAlchemy dialect
@@ -618,6 +627,40 @@ After building the project:
 ```
 
 The file is created if it does not exist, and reopened with all its tables if it does.
+
+---
+
+## Run with Docker
+
+The quickest way to try MiniDB: one command starts the database server and a Jupyter notebook that is already connected to it.
+
+```bash
+docker compose up --build
+```
+
+| Service | URL | What it is |
+| --- | --- | --- |
+| `minidb` | `localhost:5433` | MiniDB HTTP server |
+| `jupyter` | http://localhost:8888 (token: `minidb`) | JupyterLab with pandas, SQLAlchemy and the `minidb` driver |
+
+Open `quickstart.ipynb` in Jupyter: it loads sample data, queries it with `pd.read_sql`, plots it, and shows the optimizer's plans.
+
+How it is set up:
+
+* **Multi-stage build** (`Dockerfile`): the first stage compiles with g++ and CMake, the second stage contains only the binary, so the compiler is not shipped (image about 127 MB, mostly the Ubuntu base).
+* **Named volume** `minidb-data` holds the database file, so data survives `docker compose down` and container rebuilds (`docker compose down -v` deletes it).
+* **Health check** calls `GET /health`; Jupyter only starts once the database is healthy.
+* **Non-root user** inside the container, and ports bound to `127.0.0.1` so they are only reachable from your own computer.
+* **Fast, clean shutdown:** the server handles `SIGTERM`, so `docker stop` takes well under a second.
+
+Run only the database:
+
+```bash
+docker build -t minidb .
+docker run -d -p 127.0.0.1:5433:5433 -v minidb-data:/data minidb
+```
+
+> On Linux, the Jupyter container runs as user id 1000. If your user id is different, notebooks you save in `notebooks/` may need `sudo chown`.
 
 ---
 
@@ -704,6 +747,7 @@ The project provides hands-on implementations of several fundamental database co
 * DB-API 2.0 (PEP 249) driver
 * SQLAlchemy dialect and schema reflection
 * pandas integration (`read_sql`, `read_sql_table`)
+* Containerization: multi-stage Docker build, Docker Compose, volumes, health checks
 
 ---
 
